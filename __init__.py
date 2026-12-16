@@ -1,10 +1,10 @@
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, ClassVar
 from BaseClasses import Tutorial
 from Options import OptionError
 from worlds.LauncherComponents import Component, Type, components, launch, icon_paths
 from worlds.AutoWorld import WebWorld, World
-from . import regions, rules, locations
+from . import regions, rules, locations, msm_settings
 from .options import MSMOptions, msm_option_groups
 from .items import ITEM_NAME_TO_ID, auto_item_groups
 from .locations import LOCATION_NAME_TO_ID, auto_location_groups
@@ -82,8 +82,12 @@ class MSMWorld(World):
     ut_can_gen_without_yaml = True
     ut_generation_options = (
         "enabled_sports",
+        "restrict_sports_mix",
         "include_tournaments",
         "include_exhibition",
+        "include_alt_paths",
+        "alt_path_type",
+        "always_spawn_alt_paths",
         "cup_unlock_type",
         "court_unlock_type",
         "exhibition_type",
@@ -94,6 +98,8 @@ class MSMWorld(World):
         "win_cups_amount",
         "boss_locations",
         "party_mode",
+        "start_with_random_mushroom_cups",
+        "start_with_mushroom_cup",
         "character_sanity",
         "court_sanity",
         "special_sanity",
@@ -102,6 +108,8 @@ class MSMWorld(World):
     options_dataclass = MSMOptions
     options: MSMOptions
 
+    settings: ClassVar[msm_settings.MSMSettings]
+    settings_key = msm_settings.MSMSettings.settings_key
 
     location_name_to_id = LOCATION_NAME_TO_ID
     item_name_to_id = ITEM_NAME_TO_ID
@@ -113,6 +121,25 @@ class MSMWorld(World):
     origin_region_name = "Main Menu"
 
     def generate_early(self) -> None:
+        none_start_with = []
+
+        if self.options.start_with_sports.value == 0 and (self.options.include_tournaments.value or self.options.include_exhibition.value)\
+                and (self.options.start_with_party_modes.value == 0 and self.options.party_mode.value):
+            none_start_with.append([self.options.start_with_sports, self.options.enabled_sports])
+            none_start_with.append([self.options.start_with_party_modes, self.options.party_mode])
+
+        if none_start_with:
+            option = self.random.choice(none_start_with)
+
+            option[0].value = min(self.random.randint(1, 4), len(option[1].value))
+
+        if self.options.start_with_sports.value > len(self.options.enabled_sports.value):
+            self.options.start_with_sports.value = len(self.options.enabled_sports.value)
+
+        if self.options.start_with_party_modes.value > len(self.options.party_mode.value):
+            self.options.start_with_party_modes.value = len(self.options.party_mode.value)
+
+
         # Universal Tracker performs its initial fake generation with an empty
         # YAML, then supplies the original slot data for regeneration. Restore
         # every MSM generation option before creating regions, items, or rules.
@@ -161,6 +188,26 @@ class MSMWorld(World):
             "h_points": {"value": self.options.h_points_win.value, "enabled": self.options.enable_h_points_win.value},
             "v_points": {"value": self.options.v_points_win.value, "enabled": True}, # Volleyball always has win points
         }
+
+        # Alt Path should only be enabled with Tournaments
+        if self.options.include_alt_paths.value and not self.options.include_tournaments.value:
+            raise OptionError(
+                f"[Mario Sports Mix] {self.player_name} has Alt Paths enabled but they don't have Tournaments enabled!"
+                f"How are you expecting to access them?!"
+            )
+
+        if self.options.include_alt_paths.value and not self.options.enabled_sports.value:
+            raise OptionError(
+                f"[Mario Sports Mix] {self.player_name} has Alt Paths enabled yet they have no enabled main sports!"
+            )
+
+        # Sports Mix doesn't send combined alt path checks so they need a main sport
+        if (self.options.include_alt_paths.value and self.options.alt_path_type.value >= 2
+                and not main_sports_enabled):
+            raise OptionError(
+                f"[Mario Sports Mix] {self.player_name} has combined Alt Paths enabled but no main sport enabled, "
+                f"Sports Mix doesn't have any combined Alt Path checks!"
+            )
 
         # Filter to get values only if 'enabled' is True
         active_values = [item["value"] for item in points_to_win.values() if item["enabled"]]
@@ -214,6 +261,13 @@ class MSMWorld(World):
             main_sports_enabled
         )
         has_party_match = bool(self.options.party_mode.value)
+
+        # Party Modes don't count for Special Sanity, needs a cup or exhibition match
+        if self.options.special_sanity.value and not (has_tournament_match or has_exhibition_match):
+            raise OptionError(
+                f"[Mario Sports Mix] {self.player_name}'s Special Sanity requires at least one playable "
+                f"tournament or exhibition match."
+            )
 
         if ((self.options.character_sanity.value or self.options.special_sanity.value) and
                 not (has_tournament_match or has_exhibition_match or has_party_match)):
@@ -288,13 +342,18 @@ class MSMWorld(World):
 
             # Goal/Boss Stuff
             "goal_condition": self.options.goal_condition.value,
+            "boss_locations": self.options.boss_locations.value,
             "behemoth_hp": self.options.behemoth_hp.value,
             "behemoth_king_hp": self.options.behemoth_king_hp.value,
             "win_cups_amount": self.options.win_cups_amount.value,
 
             # Unlock Stuff
             "enabled_sports": self.options.enabled_sports.value,
+            "restrict_sports_mix": self.options.restrict_sports_mix.value,
+            "include_tournaments": self.options.include_tournaments.value,
+            "include_exhibition": self.options.include_exhibition.value,
             "start_with_mushroom_cup": self.options.start_with_mushroom_cup.value,
+            "start_with_random_mushroom_cups": self.options.start_with_random_mushroom_cups.value,
             "sports_mix_unlock": self.options.sports_mix_unlock.value,
             "exhibition_difficulties": self.options.exhibition_difficulties.value,
             "hard_tournament_difficulty": self.options.hard_tournament_difficulty.value,
@@ -335,9 +394,19 @@ class MSMWorld(World):
             "h_points_win": self.options.h_points_win.value,
             "h_period": self.options.h_period.value,
 
+            # Alt Path Stuff
+            "include_alt_paths": self.options.include_alt_paths.value,
+            "alt_path_type": self.options.alt_path_type.value,
+            "always_spawn_alt_paths": self.options.always_spawn_alt_paths.value,
+
             # Party Mode Stuff
             "party_mode": self.options.party_mode.value,
             "party_mode_opponent": self.options.party_mode_opponent.value,
+
+            # Meme Stuff
+            "oops_all_character": self.options.oops_all_character.value,
+            "shuffle_music": self.options.shuffle_music.value,
+            "random_tint": self.options.random_tint.value,
         }
 
         return slot_data

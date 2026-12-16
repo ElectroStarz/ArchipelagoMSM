@@ -12,11 +12,23 @@ cups = ["Mushroom", "Flower", "Star"]
 
 # Court item mappings used for exhibition and tournament requirements
 courts_dict = {
-    "Mario Stadium": 1, "Koopa Troopa Beach": 2, "Toad Park": 3,
-    "DK Dock": 4, "Peach's Castle": 5, "Daisy Garden": 6,
-    "Luigi's Mansion": 7, "Wario Factory": 8, "Bowser Jr. Blvd.": 9,
-    "Bowser's Castle": 10, "Waluigi Pinball": 11, "Western Junction": 12,
-    "Ghoulish Galleon": 13, "Star Ship": 14, "Behemoth Stage": 15,
+    "Mario Stadium": 1, "Koopa Troopa Beach": 2, "Peach's Castle": 3,
+    "Toad Park": 4, "DK Dock": 5, "Western Junction": 6,
+    "Luigi's Mansion": 7, "Wario Factory": 8, "Daisy Garden": 9,
+    "Waluigi Pinball": 10, "Bowser Jr. Blvd.": 11, "Ghoulish Galleon": 12,
+    "Bowser's Castle": 13,  "Star Ship": 14, "Behemoth Stage": 15,
+}
+
+cup_dict = {
+    "Mushroom (Normal)": 1,
+    "Flower (Normal)": 2,
+    "Star (Normal)": 3,
+    "Mushroom (Hard)": 4,
+    "Flower (Hard)": 5,
+    "Star (Hard)": 6,
+    "Mushroom (Global)": 1,
+    "Flower (Global)": 2,
+    "Star (Global)": 3
 }
 
 courts_list = [
@@ -94,9 +106,9 @@ costume_names = {
 
 feed_petey_courts = ["Daisy Garden", "DK Dock", "Wario Factory"]
 
-harmony_hustle_songs = ["Classic Ocean", "Chocobo Rhythm", "Mario Athletic", "Mushroom Mix Medley", "Bloocheep Ocean",
-                        "Chocobo Pop", "Punk Athletic", "Blossom Mix Medley", "Punk Ocean", "Chocobo Beat",
-                        "Island Athletic", "Star Mix Medley"]
+harmony_hustle_songs = ["Classic Ocean", "Chocobo Rhythm", "Mario Athletic", "Bloocheep Ocean",
+                        "Chocobo Pop", "Punk Athletic", "Punk Ocean", "Chocobo Beat","Island Athletic",
+                        "Mushroom Mix Medley", "Blossom Mix Medley", "Star Mix Medley"]
 
 harmony_hustle_courts = ["Peach's Castle", "DK Dock", "Bowser Jr. Blvd."]
 
@@ -105,19 +117,130 @@ bob_omb_dodge_courts = ["Mario Stadium", "Ghoulish Galleon", "Western Junction"]
 
 smash_skate_courts = ["Sherbet Sea", "Rowdy Raft", "Fire Mountain"]
 
+party_mode_to_dict = {
+    "Feed Petey": feed_petey_courts,
+    "Harmony Hustle": harmony_hustle_songs,
+    "Bob-omb Dodge": bob_omb_dodge_courts,
+    "Smash Skate": smash_skate_courts,
+}
 
-# --- NEW HELPER ENGINE ---
+class DevException(Exception):
+    pass
 
-def court_rule(world: MSMWorld, court_name: str, sm: bool = False, pm: bool = False, round_num: int | None = 1, cup_name: str | None = None):
+# --- HELPER ENGINE ---
+
+def _clamp_progressive_courts(world: MSMWorld, needed: int) -> int:
+    """Caps the threshold at how many Progressive Courts actually exist."""
+    return min(needed, get_progressive_court_count(world.options.enabled_sports.value))
+
+
+def _clamp_progressive_cups(world: MSMWorld, needed: int) -> int:
+    """Caps the threshold at how many Progressive Cups actually exist."""
+    total = get_progressive_cup_count(
+        world.options.enabled_sports.value,
+        bool(world.options.hard_tournament_difficulty.value),
+    )
+    return min(needed, total)
+
+
+def court_rule(world: MSMWorld, court_name: str, sm: bool = False, pm: str | None = None, round_num: int | None = 1, cup_name: str | None = None) -> Rule:
     """Dynamically returns Progressive Court or Individual Court."""
     if sm:
         return sports_mix_court_rule(world, cup_name if cup_name is not None else "Mushroom", round_num if round_num is not None else 1)
-    elif pm:
-        return Has(court_name)
+
+    elif pm is not None:
+
+        if world.options.court_unlock_type.value == CourtUnlockType.option_progressive_court:
+            if pm == "Harmony Hustle":
+                level_1 = ["Classic Ocean", "Chocobo Rhythm", "Mario Athletic", "Mushroom Mix Medley"]
+                level_2 = ["Bloocheep Ocean", "Chocobo Pop", "Punk Athletic", "Blossom Mix Medley"]
+                level_3 = ["Punk Ocean", "Chocobo Beat", "Island Athletic", "Star Mix Medley"]
+
+                if court_name in level_1:
+                    prog_needed = 1
+                elif court_name in level_2:
+                    prog_needed = 2
+                elif court_name in level_3:
+                    prog_needed = 3
+                else:
+                    raise DevException(f"This is a Dev Issue! Please report in the MSM Thread! court_name={court_name}")
+
+            else:
+
+                prog_needed = party_mode_to_dict[pm].index(court_name) + 1
+
+            return Has(f"Progressive Party Mode Court", prog_needed)
+
+        else:
+            return Has(court_name)
+
     elif world.options.court_unlock_type.value == CourtUnlockType.option_progressive_court:
-        return Has("Progressive Court", courts_dict[court_name])
+        return Has("Progressive Court", _clamp_progressive_courts(world, courts_dict[court_name]))
+
     else:
         return Has(court_name)
+
+def alternate_path_rule(world: MSMWorld, sport: str, cup_name: str, category: str, round_num: int | None = 1) -> Rule:
+    """Returns rule for Progressive Alt Paths or Individual Alt Paths."""
+
+    logic = False_()
+
+    if sport == "Global":
+        for enabled_sport in world.options.enabled_sports.value:
+
+            if enabled_sport != "Sports Mix":
+
+                court_logic = True_()
+
+                if category == "Global":
+                    cup_logic = cup_rule(world, enabled_sport, cup_name, "Normal") | cup_rule(world, enabled_sport, cup_name, "Hard")
+                else:
+                    cup_logic = cup_rule(world, enabled_sport, cup_name, category)
+
+
+                for i in range(round_num if round_num is not None else 1):
+                    court_logic &= court_rule(world, tournament_rules[enabled_sport][cup_name][i])
+
+                combined_logic = cup_logic & court_logic
+                logic = logic | combined_logic
+
+        if world.options.alt_path_type.value == 4 or world.options.alt_path_type.value == 5:
+            progressive_logic = Has("Progressive Alternate Path", cup_dict[f"{cup_name} ({category})"])
+            logic &= progressive_logic
+        else:
+            logic &= Has(f"{cup_name} Cup Alt Paths ({category})")
+
+        return logic
+
+    else:
+
+        court_logic = True_()
+        if sport == "Sports Mix":
+
+            for i in range(round_num if round_num is not None else 1):
+                court_logic &= sports_mix_court_rule(world, cup_name, i + 1)
+        else:
+            for i in range(round_num if round_num is not None else 1):
+                court_logic &= court_rule(world, tournament_rules[sport][cup_name][i])
+
+        if category == "Global":
+            cup_logic = cup_rule(world, sport, cup_name, "Normal") | cup_rule(world, sport, cup_name, "Hard")
+        else:
+            cup_logic = cup_rule(world, sport, cup_name, category)
+
+        logic = cup_logic & court_logic
+
+        if world.options.alt_path_type.value == 4 or world.options.alt_path_type.value == 5:
+            progressive_logic = Has("Progressive Alternate Path", cup_dict[f"{cup_name} ({category})"])
+            logic &= progressive_logic
+        else:
+            if sport == "Sports Mix":
+                logic &= Has(f"Sports Mix: {cup_name} Cup Alt Paths")
+            else:
+                logic &= Has(f"{sport}: {cup_name} Cup Alt Paths ({category})")
+
+        return logic
+
 
 
 def get_unified_cup_level(world: MSMWorld, category: str, cup_name: str) -> int:
@@ -125,8 +248,13 @@ def get_unified_cup_level(world: MSMWorld, category: str, cup_name: str) -> int:
     cup_tiers = ["Mushroom", "Flower", "Star"]
     base_index = cup_tiers.index(cup_name)  # 0, 1, or 2
 
+    # Mushroom Hard only exists with Hard Tournaments on, so don't shift
+    # the Normal cups up without it or Star ends up needing a 4th item
+    hard_enabled = bool(world.options.hard_tournament_difficulty.value)
+    start_both = (world.options.start_with_mushroom_cup == StartWithMushroomCup.option_both) and hard_enabled
+
     if category == "Normal":
-        if world.options.start_with_mushroom_cup == StartWithMushroomCup.option_both:
+        if start_both:
             if "Mushroom" in cup_name:
                 return base_index + 1  # 1
             else:
@@ -134,7 +262,7 @@ def get_unified_cup_level(world: MSMWorld, category: str, cup_name: str) -> int:
         else:
             return base_index + 1  # 1
     elif category == "Hard":
-        if world.options.start_with_mushroom_cup == StartWithMushroomCup.option_both:
+        if start_both:
             if "Mushroom" in cup_name:
                 return base_index + 2  # 2nd Prog item is now Mushroom Cup (Hard)
             else:
@@ -151,10 +279,10 @@ def get_unified_cup_level(world: MSMWorld, category: str, cup_name: str) -> int:
         return 1
 
 
-def cup_rule(world: MSMWorld, sport: str, cup_name: str, category: str):
+def cup_rule(world: MSMWorld, sport: str, cup_name: str, category: str) -> Rule:
     """Returns either the Unified Progressive item requirement, or the Individual item requirement."""
     if world.options.cup_unlock_type.value == CupUnlockType.option_progressive_cup:
-        needed_count = get_unified_cup_level(world, category, cup_name)
+        needed_count = _clamp_progressive_cups(world, get_unified_cup_level(world, category, cup_name))
         return Has("Progressive Cup", needed_count)
     else:
         # If Sports Mix
@@ -164,36 +292,20 @@ def cup_rule(world: MSMWorld, sport: str, cup_name: str, category: str):
         return Has(f"{sport}: {cup_name} Cup ({category})")
 
 # Credit to Puffy for adding Progressive Court compatibility!!
-def sports_mix_court_rule(world: MSMWorld, cup_name: str, round_num: int):
-    round_1_courts = {
-        "Mushroom": ["Mario Stadium"],
-        "Flower": ["Luigi's Mansion", "DK Dock", "Western Junction"],
-        "Star": ["Bowser Jr. Blvd.", "Wario Factory"]
-    }
+# Added compatibility with Restrict Sports Mix.
+def sports_mix_court_rule(world: MSMWorld, cup_name: str, round_num: int) -> Rule:
+    enabled_sports = [sport for sport in world.options.enabled_sports.value]
 
-    round_2_courts = {
-        "Mushroom": ["Koopa Troopa Beach", "Toad Park"],
-        "Flower": ["Wario Factory", "Toad Park", "Luigi's Mansion", "Western Junction"],
-        "Star": ["Bowser's Castle", "Waluigi Pinball"]
-    }
+    if not world.options.restrict_sports_mix.value:
+        enabled_sports = ["Basketball", "Dodgeball", "Volleyball", "Hockey"]
 
-    round_3_courts = {
-        "Mushroom": ["Peach's Castle", "DK Dock"],
-        "Flower": ["Daisy Garden", "Western Junction"],
-        "Star": ["Star Ship"]
-    }
+    required_courts = set()
 
-    if round_num == 1:
-        required_courts = round_1_courts.get(cup_name, [])
-    elif round_num == 2:
-        required_courts = round_2_courts.get(cup_name, []) + round_1_courts.get(cup_name, [])
-    elif round_num == 3:
-        required_courts = round_3_courts.get(cup_name, []) + round_2_courts.get(cup_name, []) + round_1_courts.get(
-            cup_name, [])
-    else:
-        required_courts = round_3_courts.get(cup_name, []) + round_2_courts.get(cup_name, []) + round_1_courts.get(
-            cup_name, [])
-        return HasAny(*required_courts)
+    for i in range(round_num):
+        for sport in enabled_sports:
+            if sport != "Sports Mix":
+                possible_court = tournament_rules[sport][cup_name][i]
+                required_courts.add(possible_court)
 
     if world.options.court_unlock_type.value == CourtUnlockType.option_progressive_court:
         needed_count = 0
@@ -201,7 +313,7 @@ def sports_mix_court_rule(world: MSMWorld, cup_name: str, round_num: int):
             if courts_dict[court] > needed_count:
                 needed_count = courts_dict[court]
 
-        return Has("Progressive Court", needed_count)
+        return Has("Progressive Court", _clamp_progressive_courts(world, needed_count))
 
     else:
         return HasAll(*required_courts)
@@ -228,7 +340,7 @@ def get_all_cup_locations(world):
     return locations
 
 
-def get_all_party_location_rules(world: MSMWorld):
+def get_all_party_location_rules(world: MSMWorld) -> Rule:
     sub_rules = []
 
     # Party Mode Locations
@@ -429,7 +541,7 @@ def set_all_location_rules(world: MSMWorld) -> None:
                         for court in courts:
                             location = world.get_location(f"{sport} Ex: Beat {court} ({difficulty})")
                             world.set_rule(location,
-                                           Has(sport) & court_rule(world, court, False) & Has(f"Exhibition {difficulty}"))
+                                           Has(sport) & court_rule(world, court) & Has(f"Exhibition {difficulty}"))
             else:
                 enabled_main_sports = [
                     sport for sport in world.options.enabled_sports.value
@@ -438,12 +550,12 @@ def set_all_location_rules(world: MSMWorld) -> None:
                 if not enabled_main_sports:
                     continue
 
-                for court in courts_list:
+                for court in get_universal_exhibition_courts(world.options.enabled_sports.value):
                     location = world.get_location(f"Exhibition: Beat {court} ({difficulty})")
                     world.set_rule(
                         location,
                         HasAny(*enabled_main_sports)
-                        & court_rule(world, court, False)
+                        & court_rule(world, court)
                         & Has(f"Exhibition {difficulty}")
                     )
 
@@ -465,9 +577,9 @@ def set_all_location_rules(world: MSMWorld) -> None:
                             if not needed:
                                 court_logic = Has("")
                             else:
-                                court_logic = court_rule(world, needed[0], False)
+                                court_logic = court_rule(world, needed[0])
                                 for court in needed[1:]:
-                                    court_logic &= court_rule(world, court, False)
+                                    court_logic &= court_rule(world, court)
 
                             location = world.get_location(f"{sport}: Beat {difficulty} {cup} Cup Round {i}")
                             world.set_rule(location, Has(sport) & base_cup_logic & court_logic)
@@ -479,9 +591,74 @@ def set_all_location_rules(world: MSMWorld) -> None:
 
                 for i in range(1, 4):
                     location = world.get_location(f"Sports Mix: Beat {cup} Cup Round {i}")
-                    rule = court_rule(world, "Peach's Castle", True, round_num=i) & base_sm_logic
+                    rule = court_rule(world, "Peach's Castle", True, round_num=i, cup_name=cup) & base_sm_logic
 
                     world.set_rule(location, rule)
+
+        # Alternate Path Nodes that Require Round 2
+        # make sure to edit when proper node names get added
+        alt_path_r2_nodes = {
+            "Mushroom": ["Near Green Toad House", "Upper Field", "By Logs"],
+            "Flower": [],
+            "Star": ["Tower E6"]
+        }
+
+        alt_path_type = world.options.alt_path_type.value
+
+        if world.options.include_alt_paths.value:
+
+            if alt_path_type == 0:
+                for difficulty in cup_difficulties:
+                    for sport in world.options.enabled_sports.value:
+                        for cup in cups:
+                            for node in alt_path_r2_nodes[cup]:
+                                if sport != "Sports Mix":
+                                    location = world.get_location(f"{sport} {cup} Cup Alt Path {difficulty} {node}")
+
+                                    # Apparantely Dodgeball is the only sport to have a node locked off by special meter and its literally just this one im crine
+                                    if cup == "Star" and sport == "Dodgeball" and not world.options.always_spawn_alt_paths.value:
+                                        world.set_rule(location, alternate_path_rule(world, "Dodgeball", "Star", difficulty, round_num=2) & Has("Special Meter"))
+                                    else:
+                                        world.set_rule(location, alternate_path_rule(world, sport, cup, difficulty, round_num=2))
+
+                if "Sports Mix" in world.options.enabled_sports.value:
+                    for cup in cups:
+                        for node in alt_path_r2_nodes[cup]:
+                            location = world.get_location(f"Sports Mix {cup} Cup Alt Path {node}")
+                            world.set_rule(location, court_rule(world, "Waluigi Pinball", True, round_num=2, cup_name=cup))
+
+            if alt_path_type == 1:
+                for sport in world.options.enabled_sports.value:
+                    if sport != "Sports Mix":
+                        for cup in cups:
+                            for node in alt_path_r2_nodes[cup]:
+                                location = world.get_location(f"{sport} {cup} Cup Alt Path {node}")
+                                if cup == "Star" and sport == "Dodgeball" and not world.options.always_spawn_alt_paths.value:
+                                    world.set_rule(location, alternate_path_rule(world, "Dodgeball", "Star", "Global", round_num=2) & Has("Special Meter"))
+                                else:
+                                    world.set_rule(location, alternate_path_rule(world, sport, cup, "Global", round_num=2))
+
+            if alt_path_type == 2 or alt_path_type == 4:
+                for difficulty in cup_difficulties:
+                    for cup in cups:
+                        for node in alt_path_r2_nodes[cup]:
+                            location = world.get_location(f"{cup} Cup Alt Path {difficulty} {node}")
+                            # Just to be on the safe side
+                            if cup == "Star" and not world.options.always_spawn_alt_paths.value:
+                                world.set_rule(location, alternate_path_rule(world, "Global", "Star", difficulty, round_num=2) & Has("Special Meter"))
+                            else:
+                                world.set_rule(location, alternate_path_rule(world, "Global", cup, difficulty, round_num=2))
+
+            if alt_path_type == 3 or alt_path_type == 5:
+                for cup in cups:
+                    for node in alt_path_r2_nodes[cup]:
+                        location = world.get_location(f"{cup} Cup Alt Path {node}")
+                        if cup == "Star" and not world.options.always_spawn_alt_paths.value:
+                            world.set_rule(location, alternate_path_rule(world, "Global", "Star", "Global", round_num=2) & Has("Special Meter"))
+                        else:
+                            world.set_rule(location, alternate_path_rule(world, "Global", cup, "Global", round_num=2))
+
+
 
     # Party Mode Locations
     party_mode_to_courts = {
@@ -497,7 +674,7 @@ def set_all_location_rules(world: MSMWorld) -> None:
         "Smash Skate": ["Hockey Stick", "Hockey Skate"],
     }
 
-    if world.options.party_mode:
+    if world.options.party_mode.value:
         for mode in world.options.party_mode.value:
             courts = party_mode_to_courts[mode]
 
@@ -510,14 +687,16 @@ def set_all_location_rules(world: MSMWorld) -> None:
                 if tabs is not None:
                     for tab in tabs:
                         location = world.get_location(f"{mode}: Beat {court} ({tab})")
-                        world.set_rule(location, Has(mode) & court_rule(world, court, pm=True))
+                        world.set_rule(location, Has(mode) & court_rule(world, court, pm=mode))
                 else:
                     location = world.get_location(f"{mode}: Beat {court}")
-                    world.set_rule(location, Has(mode) & court_rule(world, court, pm=True))
+                    world.set_rule(location, Has(mode) & court_rule(world, court, pm=mode))
 
     # === Sanity Locations ===
 
     # Character Sanity Locations
+    # As long as the player can play and win something then they can get it
+    # Doesn't include PM because of special sanity
     playable_match_rule = can_play_any_cup(world) | can_play_any_ex(world)
 
     if world.options.character_sanity.value in (CharacterSanity.option_characters,
@@ -533,6 +712,7 @@ def set_all_location_rules(world: MSMWorld) -> None:
 
     # Court Sanity Locations
     if world.options.court_sanity.value:
+
         tournament_court_rounds = {
             sport: {court: (cup, round_num)
                     for cup, court_list in cup_map.items()
@@ -577,17 +757,19 @@ def set_all_location_rules(world: MSMWorld) -> None:
                             f"{sport}: Beat {difficulty} {cup} Cup Round {round_num}"
                         )
 
-            if (world.options.include_exhibition.value and
-                    world.options.exhibition_difficulties.value):
+            if world.options.include_exhibition.value and world.options.exhibition_difficulties.value:
                 if world.options.exhibition_type.value == ExhibitionType.option_all_sports:
+
                     for sport in world.options.enabled_sports.value:
                         if court_name in exhibition_rules.get(sport, []):
+
                             for difficulty in world.options.exhibition_difficulties.value:
                                 match_locations.append(
                                     f"{sport} Ex: Beat {court_name} ({difficulty})"
                                 )
+
                 elif any(sport in main_sports for sport in world.options.enabled_sports.value):
-                    if court_name in courts_list:
+                    if court_name in get_universal_exhibition_courts(world.options.enabled_sports.value):
                         for difficulty in world.options.exhibition_difficulties.value:
                             match_locations.append(
                                 f"Exhibition: Beat {court_name} ({difficulty})"
@@ -628,13 +810,20 @@ def set_all_entrance_rules(world: MSMWorld) -> None:
     )
 
     # Menu rules
-    for sport in world.options.enabled_sports.value:
+    # Now properly blocks off disabled sports
+    for sport in all_sports:
         if sport != "Sports Mix":
             entrance = world.get_entrance(f"Main Menu -> {sport}")
-            world.set_rule(entrance, Has(sport))
+            if sport in world.options.enabled_sports.value:
+                world.set_rule(entrance, Has(sport))
+            else:
+                world.set_rule(entrance, False_())
         else:
             sm_entrance = world.get_entrance(f"Main Menu -> Sports Mix")
-            world.set_rule(sm_entrance, sports_mix_rule)
+            if "Sports Mix" in world.options.enabled_sports.value:
+                world.set_rule(sm_entrance, sports_mix_rule)
+            else:
+                world.set_rule(sm_entrance, False_())
 
     # Tournament Rules
     if world.options.include_tournaments:
@@ -642,28 +831,86 @@ def set_all_entrance_rules(world: MSMWorld) -> None:
             if sport != "Sports Mix":
                 for cup in cup_tiers:
                     entrance = world.get_entrance(f"{sport} -> {cup} Cup (Normal)")
-                    world.set_rule(entrance, cup_rule(world, sport, cup, "Normal"))
+                    world.set_rule(entrance, Has(sport) & cup_rule(world, sport, cup, "Normal"))
 
         if hard_enabled:
             for sport in world.options.enabled_sports.value:
                 if sport != "Sports Mix":
                     for cup in cup_tiers:
                         entrance = world.get_entrance(f"{sport} -> {cup} Cup (Hard)")
-                        world.set_rule(entrance, cup_rule(world, sport, cup, "Hard"))
+                        world.set_rule(entrance, Has(sport) & cup_rule(world, sport, cup, "Hard"))
 
         if "Sports Mix" in world.options.enabled_sports.value:
             for cup in cup_tiers:
                 entrance = world.get_entrance(f"Sports Mix -> {cup} Cup")
-                world.set_rule(entrance, cup_rule(world, "Sports Mix", cup, "Sports Mix"))
+                world.set_rule(entrance, sports_mix_rule & cup_rule(world, "Sports Mix", cup, "Sports Mix"))
+
+        # Alternate Path Rules
+        if world.options.include_alt_paths:
+
+            alt_path_type = world.options.alt_path_type.value
+
+            # Yeah its the same as the tournament sue me it works :P
+            if alt_path_type == 0:
+                for sport in world.options.enabled_sports.value:
+                    if sport != "Sports Mix":
+                        for cup in cup_tiers:
+                            entrance = world.get_entrance(f"{sport}: {cup} Cup (Normal) -> {cup} Cup Alt Paths (Normal)")
+                            world.set_rule(entrance, Has(sport) & alternate_path_rule(world, sport, cup, "Normal"))
+
+                if hard_enabled:
+                    for sport in world.options.enabled_sports.value:
+                        if sport != "Sports Mix":
+                            for cup in cup_tiers:
+                                entrance = world.get_entrance(f"{sport}: {cup} Cup (Hard) -> {cup} Cup Alt Paths (Hard)")
+                                world.set_rule(entrance, Has(sport) & alternate_path_rule(world, sport, cup, "Hard"))
+
+                if "Sports Mix" in world.options.enabled_sports.value:
+                    for cup in cup_tiers:
+                        entrance = world.get_entrance(f"Sports Mix: {cup} Cup -> {cup} Cup Alt Paths")
+                        world.set_rule(entrance, sports_mix_rule & alternate_path_rule(world, "Sports Mix", cup, "Sports Mix"))
+
+            elif alt_path_type == 1:
+                for sport in world.options.enabled_sports.value:
+                    if sport != "Sports Mix":
+                        for cup in cup_tiers:
+                            entrance_n = world.get_entrance(f"{sport}: {cup} Cup (Normal) -> {cup} Cup Alt Paths (Global)")
+                            entrance_h = world.get_entrance(f"{sport}: {cup} Cup (Hard) -> {cup} Cup Alt Paths (Global)")
+                            world.set_rule(entrance_n, Has(sport) & alternate_path_rule(world, sport, cup, "Global"))
+                            world.set_rule(entrance_h, Has(sport) & alternate_path_rule(world, sport, cup, "Global"))
+
+            elif alt_path_type == 2 or alt_path_type == 4:
+                for sport in world.options.enabled_sports.value:
+                    if sport != "Sports Mix":
+                        for cup in cup_tiers:
+                            entrance = world.get_entrance(f"{sport}: {cup} Cup (Normal) -> Global: {cup} Cup Alt Paths (Normal)")
+                            world.set_rule(entrance, Has(sport) & alternate_path_rule(world, "Global", cup, "Normal"))
+
+                if hard_enabled:
+                    for sport in world.options.enabled_sports.value:
+                        if sport != "Sports Mix":
+                            for cup in cup_tiers:
+                                entrance = world.get_entrance(f"{sport}: {cup} Cup (Hard) -> Global: {cup} Cup Alt Paths (Hard)")
+                                world.set_rule(entrance, Has(sport) & alternate_path_rule(world, "Global", cup, "Hard"))
+
+            elif alt_path_type == 3 or alt_path_type == 5:
+                for sport in world.options.enabled_sports.value:
+                    if sport != "Sports Mix":
+                        for cup in cup_tiers:
+                            entrance_n = world.get_entrance(f"{sport}: {cup} Cup (Normal) -> Global: {cup} Cup Alt Paths (Global)")
+                            entrance_h = world.get_entrance(f"{sport}: {cup} Cup (Hard) -> Global: {cup} Cup Alt Paths (Global)")
+                            world.set_rule(entrance_n, Has(sport) & alternate_path_rule(world, "Global", cup, "Global"))
+                            world.set_rule(entrance_h, Has(sport) & alternate_path_rule(world, "Global", cup, "Global"))
+
 
     # Party Mode Entrance Rules
-    if world.options.party_mode:
+    if world.options.party_mode.value:
         for mode in world.options.party_mode.value:
             entrance = world.get_entrance(f"Main Menu -> {mode}")
             world.set_rule(entrance, Has(mode))
 
 def set_goal_rules(world: MSMWorld) -> None:
-    # Safely checks if the locations themselves are accessible logically
+
 
     valid_behemoth_normal_rules = []
     valid_behemoth_hard_rules = []
@@ -689,7 +936,7 @@ def set_goal_rules(world: MSMWorld) -> None:
     else:
         behemoth_hard_rule = False_()
 
-    final_behemoth_rule = (behemoth_normal_rule | behemoth_hard_rule) & court_rule(world, "Behemoth Stage", False)
+    behemoth_rule = (behemoth_normal_rule | behemoth_hard_rule) & court_rule(world, "Behemoth Stage")
 
     behemoth_king_rule = (
             (Has("Sports Mix", options=[OptionFilter(SportsMixUnlock, SportsMixUnlock.option_sports_mix_item)]) |
@@ -697,28 +944,26 @@ def set_goal_rules(world: MSMWorld) -> None:
                  "Sports Crystal: Red", "Sports Crystal: Green",
                  "Sports Crystal: Yellow", "Sports Crystal: Blue",
                  options=[OptionFilter(SportsMixUnlock, SportsMixUnlock.option_sports_crystals)]
-             )) & CanReachLocation("Sports Mix: Beat Star Cup Round 3") & court_rule(world, "Behemoth Stage", False)
+             )) & CanReachLocation("Sports Mix: Beat Star Cup Round 3") & court_rule(world, "Behemoth Stage")
     )
 
     if world.options.goal_condition.value == GoalCondition.option_defeat_behemoth:
-        world.set_rule(world.get_location("Defeat Behemoth!"), final_behemoth_rule)
+        world.set_rule(world.get_location("Defeat Behemoth!"), behemoth_rule)
+
         if world.options.boss_locations.value == BossLocations.option_defeat_behemoth_king:
             world.set_rule(world.get_location("Defeat Behemoth King!"), behemoth_king_rule)
 
     elif world.options.goal_condition.value == GoalCondition.option_defeat_behemoth_king:
         world.set_rule(world.get_location("Defeat Behemoth King!"), behemoth_king_rule)
+
         if world.options.boss_locations.value == BossLocations.option_defeat_behemoth:
-            world.set_rule(world.get_location("Defeat Behemoth!"), final_behemoth_rule)
+            world.set_rule(world.get_location("Defeat Behemoth!"), behemoth_rule)
 
     elif world.options.goal_condition.value == GoalCondition.option_win_cups:
         win_cup_value = world.options.win_cups_amount.value
         world.set_rule(world.get_location(f"Win {win_cup_value} Cups!"), CanCupGoal().resolve(world))
 
-        if world.options.boss_locations.value in (BossLocations.option_defeat_behemoth, BossLocations.option_both):
-            world.set_rule(world.get_location("Defeat Behemoth!"), final_behemoth_rule)
-
-        if world.options.boss_locations.value in (BossLocations.option_defeat_behemoth_king, BossLocations.option_both):
-            world.set_rule(world.get_location("Defeat Behemoth King!"), behemoth_king_rule)
+        check_extra_boss(world, behemoth_rule, behemoth_king_rule)
 
     elif world.options.goal_condition.value == GoalCondition.option_exhibition_tour:
         amount = find_num_exhibition_locs(world.options.enabled_sports.value, world.options.exhibition_type.value,
@@ -726,20 +971,19 @@ def set_goal_rules(world: MSMWorld) -> None:
 
         world.set_rule(world.get_location(f"Win {amount} Exhibition Matches!"), CanExGoal().resolve(world))
 
-        if world.options.boss_locations.value in (BossLocations.option_defeat_behemoth, BossLocations.option_both):
-            world.set_rule(world.get_location("Defeat Behemoth!"), final_behemoth_rule)
-
-        if world.options.boss_locations.value in (BossLocations.option_defeat_behemoth_king, BossLocations.option_both):
-            world.set_rule(world.get_location("Defeat Behemoth King!"), behemoth_king_rule)
+        check_extra_boss(world, behemoth_rule, behemoth_king_rule)
 
     elif world.options.goal_condition.value == GoalCondition.option_party_palooza:
         world.set_rule(world.get_location("Win Party Mode!"), get_all_party_location_rules(world))
 
-        if world.options.boss_locations.value in (BossLocations.option_defeat_behemoth, BossLocations.option_both):
-            world.set_rule(world.get_location("Defeat Behemoth!"), final_behemoth_rule)
+        check_extra_boss(world, behemoth_rule, behemoth_king_rule)
 
-        if world.options.boss_locations.value in (BossLocations.option_defeat_behemoth_king, BossLocations.option_both):
-            world.set_rule(world.get_location("Defeat Behemoth King!"), behemoth_king_rule)
+def check_extra_boss(world: MSMWorld, behemoth_rule, behemoth_king_rule) -> None:
+    if world.options.boss_locations.value in (BossLocations.option_defeat_behemoth, BossLocations.option_both):
+        world.set_rule(world.get_location("Defeat Behemoth!"), behemoth_rule)
+
+    if world.options.boss_locations.value in (BossLocations.option_defeat_behemoth_king, BossLocations.option_both):
+        world.set_rule(world.get_location("Defeat Behemoth King!"), behemoth_king_rule)
 
 def set_completion_condition(world: MSMWorld) -> None:
     world.set_completion_rule(Has("Victory!"))

@@ -1,10 +1,13 @@
 from logging import Logger
 from typing import Any
+import os
 import psutil
 import dolphin_memory_engine as dme
 import asyncio
+from .memory_addresses_pal import AddrInfo, AddrType
+from .MSMFunctions import get_address
 
-GAME_VERSION = None
+GAME_VERSION: str | None = None
 
 # Process names used by the common Dolphin builds and forks. Store names
 # without the optional Windows .exe suffix so one list works on every OS.
@@ -39,29 +42,31 @@ class DolphinClient:
         self.attempt = 1
         self.told_region = False
         self.told_fork_warning = False
-
+        self.told_initialise_memory = False
+        # Region-adjusted base addresses (the result of get_address on an AddrInfo's raw int). Pointer chains are
+        # NOT cached here because where they point to changes between matches/modules.
+        self.resolved_addrs: dict[int, int] = {}
 
     @staticmethod
     def get_running_dolphin_processes() -> list[str]:
-        """Return the names of running supported Dolphin processes."""
-        running_processes = []
-
-        # Iterate through all running processes across the OS
-        for proc in psutil.process_iter(['name']):
+        running = []
+        for proc in psutil.process_iter(['name', 'exe', 'cmdline']):
             try:
-                process_name = proc.info['name']
-                if process_name is None:
-                    continue
+                candidates = {proc.info['name']}
+                if proc.info.get('exe'):
+                    candidates.add(os.path.basename(proc.info['exe']))
+                cmdline = proc.info.get('cmdline') or []
+                if cmdline:
+                    candidates.add(os.path.basename(cmdline[0]))
 
-                # Windows adds .exe; normalise it and compare case-insensitively
-                # so the same aliases work on Windows, macOS, and Linux.
-                normalised_name = process_name.casefold().removesuffix(".exe")
-                if normalised_name in SUPPORTED_DOLPHIN_PROCESS_NAMES:
-                    running_processes.append(process_name)
+                for name in filter(None, candidates):
+                    normalised = name.casefold().removesuffix(".exe")
+                    if normalised in SUPPORTED_DOLPHIN_PROCESS_NAMES:
+                        running.append(name)
+                        break
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
-
-        return running_processes
+        return running
 
     @classmethod
     def check_for_dolphin(cls):
@@ -111,8 +116,14 @@ class DolphinClient:
     def check_region(self):
         global GAME_VERSION
 
-        byte = self.read_bytes(0x80000000, 6)
-        decoded = byte.decode("utf-8", errors="ignore")
+        try:
+            byte = self.dme.read_bytes(0x80000000, 6)
+            decoded = byte.decode("utf-8", errors="ignore")
+        except RuntimeError:
+            if not self.told_initialise_memory:
+                self.logger.info("Waiting for memory to initialise...")
+                self.told_initialise_memory = True
+            return False
 
         if decoded == "RMKP01":
             detected_version = "PAL"
@@ -126,11 +137,14 @@ class DolphinClient:
 
         if GAME_VERSION != detected_version:
             self.told_region = False
+            # Cached base addresses depend on the region
+            self.resolved_addrs.clear()
 
         GAME_VERSION = detected_version
         if not self.told_region:
             self.logger.info(f"{detected_version} Detected!")
             self.told_region = True
+            self.told_initialise_memory = False
 
         return True
 
@@ -152,104 +166,95 @@ class DolphinClient:
         GAME_VERSION = None
         self.told_region = False
         self.told_fork_warning = False
+        self.resolved_addrs.clear()
 
-    def read_byte(self, address: Any) -> Any:
+    def _resolve_addr(self, address: AddrInfo) -> int:
+        """Resolves an AddrInfo into a real Dolphin memory address.
+
+        An AddrInfo's addr is either a raw int or another AddrInfo (a chain). Only the innermost raw int goes through
+        get_address (region adjustment), unless that AddrInfo has adjust_region=False. After that each AddrInfo, from the innermost to the outermost, follows its
+        own pointers (if it has any) from the address so far."""
+
         self._assert_hooked()
-        result = self.dme.read_byte(address)
-        return result
 
-    def read_bytes(self, address: Any, bytes_to_read: int) -> Any:
+        chain: list[AddrInfo] = []
+        curr: AddrInfo | int = address
+
+        while isinstance(curr, AddrInfo):
+            chain.append(curr)
+            curr = curr.addr
+
+        # The innermost AddrInfo holds the raw int, so its adjust_region decides whether get_address is used
+        adjust_region = chain[-1].adjust_region
+
+        if not isinstance(curr, int):
+            raise TypeError(f"Expected int or AddrInfo for addr, got {type(curr).__name__}")
+
+        if adjust_region:
+            addr = get_address(curr)
+        else:
+            addr = curr
+
+        # Pointers are dynamic, they must be followed every time
+        for node in reversed(chain):
+            if node.pointers:
+                addr = self.dme.follow_pointers(addr, list(node.pointers))
+
+        return addr
+
+    def resolve(self, address: AddrInfo) -> int:
+        """Public version of _resolve_addr. Raises RuntimeError if a pointer in the chain can't be followed,
+        which is useful for checking whether pointers are valid yet."""
+        return self._resolve_addr(address)
+
+    def read_bytes(self, address: int, size: int) -> bytes:
+        """Reads raw bytes from an absolute (already resolved) address"""
         self._assert_hooked()
-        result = self.dme.read_bytes(address, bytes_to_read)
-        return result
+        return self.dme.read_bytes(address, size)
 
-    def read_word(self, address: Any) -> Any:
-        self._assert_hooked()
-        result = self.dme.read_word(address)
-        return result
-
-    def read_float(self, address: Any) -> Any:
-        self._assert_hooked()
-        result = self.dme.read_float(address)
-        return result
-
-    def read_string(self, address: int) -> str:
-        self._assert_hooked()
-        byte = self.dme.read_bytes(address, 5)
-        # Decode and strip out the invisible null bytes
-        decoded = byte.decode("utf-8", errors="ignore").rstrip('\x00')
-        return decoded
-
-    def write_string(self, address: Any, string: str) -> Any:
-        self._assert_hooked()
-        encoded = string.encode("utf-8")
-        self.dme.write_bytes(address, encoded)
-
-    def write_byte(self, address: Any, data: Any):
-        self._assert_hooked()
-        self.dme.write_byte(address, data)
-
-    def write_bytes(self, address: Any, data: Any) -> Any:
+    def write_bytes(self, address: int, data: bytes):
+        """Writes raw bytes to an absolute (already resolved) address"""
         self._assert_hooked()
         self.dme.write_bytes(address, data)
 
-    def write_float(self, address: Any, data: Any):
-        self._assert_hooked()
-        self.dme.write_float(address, data)
-
-    def write_word(self, address: Any, data: Any):
-        self._assert_hooked()
-        self.dme.write_word(address, data)
-
-    def follow_pointers(self, address: Any, pointers: list):
-        self._assert_hooked()
-        result = self.dme.follow_pointers(address, list(pointers))
-        return result
-
-    def read_pointer(self, address: Any, pointers: list[int], data_type: str, length: int = 4) -> Any:
-        """
-        Resolves a pointer path and extracts the final value using structural pattern matching.
-        Supported types: 'string', 'byte', 'bytes', 'float', 'word'
-        This function is only used when the address at the pointer isn't used multiple times within the function
-        """
+    def read(self, address: AddrInfo) -> Any:
         self._assert_hooked()
 
-        resolved_addr = self.dme.follow_pointers(address, list(pointers))
+        addr = self._resolve_addr(address)
 
-        match data_type.lower().strip():
-            case "string":
-                return self.read_string(resolved_addr)
-            case "byte":
-                return self.read_byte(resolved_addr)
-            case "bytes":
-                return self.read_bytes(resolved_addr, length)
-            case "float":
-                return self.read_float(resolved_addr)
-            case "word":
-                return self.read_word(resolved_addr)
+        match address.type:
+            case AddrType.BYTE:
+                return self.dme.read_byte(addr)
+            case AddrType.HALFWORD:
+                return int.from_bytes(self.dme.read_bytes(addr, 2), "big")
+            case AddrType.WORD:
+                return self.dme.read_word(addr)
+            case AddrType.FLOAT:
+                return self.dme.read_float(addr)
+            case AddrType.STRING:
+                raw = self.dme.read_bytes(addr, address.string_length)
+                return raw.decode("utf-8", errors="ignore").split('\x00')[0]
             case _:
-                raise ValueError(f"Unsupported data type: {data_type}")
+                raise ValueError(f"AddrInfo.type={address.type} doesn't exist inside the class!")
 
-    def write_pointer(self, address: Any, pointers: list[int], data_type: str, data: Any) -> None:
-        """
-        Resolves a pointer path and writes the value to the final address based on a type string.
-        Supported types: 'string', 'byte', 'bytes', 'float', 'word'
-        This function is only used when the address at the pointer isn't used multiple times within the function
-        """
+    def write(self, address: AddrInfo, value: Any):
         self._assert_hooked()
 
-        resolved_addr = self.dme.follow_pointers(address, list(pointers))
+        addr = self._resolve_addr(address)
 
-        match data_type.lower().strip():
-            case "string":
-                self.write_string(resolved_addr, str(data))
-            case "byte":
-                self.write_byte(resolved_addr, data)
-            case "bytes":
-                self.write_bytes(resolved_addr, data)
-            case "float":
-                self.write_float(resolved_addr, float(data))
-            case "word":
-                self.write_word(resolved_addr, data)
+        match address.type:
+            case AddrType.BYTE:
+                self.dme.write_byte(addr, int(value))
+            case AddrType.HALFWORD:
+                self.dme.write_bytes(addr, int(value).to_bytes(2, "big"))
+            case AddrType.WORD:
+                self.dme.write_word(addr, int(value))
+            case AddrType.FLOAT:
+                self.dme.write_float(addr, float(value))
+            case AddrType.STRING:
+                data = value.encode("utf-8")
+                if address.length is not None and len(data) > address.length:
+                    raise ValueError(f"{value!r} is longer than the {address.length} bytes reserved for this address")
+                self.dme.write_bytes(addr, data.ljust(address.string_length, b'\x00'))
             case _:
-                raise ValueError(f"Unsupported data type for writing: {data_type}")
+                raise ValueError(f"AddrInfo.type={address.type} doesn't exist inside the class!")
