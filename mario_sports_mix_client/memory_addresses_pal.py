@@ -378,7 +378,7 @@ class PartyMode:
 
     class HarmonyHustle:
         stage = AddrInfo(0x804D7978, AddrType.WORD)  # Used for PM difficulty
-        started = AddrInfo(0x80925F48, AddrType.BYTE)  # 1 = Started (read with read_byte in MSMContext)
+        started = AddrInfo(0x80925F48, AddrType.BYTE)  # 1 = Started
 
         class Tabs:
             tabs = AddrInfo(0x90226D68, AddrType.BYTE)
